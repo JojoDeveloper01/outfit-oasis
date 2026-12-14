@@ -1,4 +1,4 @@
-import { loadStripe } from '@stripe/stripe-js';
+import { loadStripe } from '@stripe/stripe-js/pure';
 import { confetti } from "tsparticles-confetti";
 
 //client
@@ -7,9 +7,11 @@ export const currentItem = {
     itemId: '',
 };
 
-export const stripe = await loadStripe(
-    "pk_test_51Qe20MQiiUMPEnxK0iI0rdoNI2ypnoGNTrna9PadMTbptmaQCoB8tVwiWfi1DxD783Uqq69yRVr5Sq1ytDTZCmmA001BOcIb1X",
-) || null;
+// Loaded on demand. Returns null when payments are not configured.
+export async function getStripe() {
+    const key = document.querySelector('meta[name="stripe-pk"]')?.getAttribute("content");
+    return key ? await loadStripe(key) : null;
+}
 
 export interface Item {
     id: number;

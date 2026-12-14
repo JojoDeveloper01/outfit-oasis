@@ -2,7 +2,7 @@
 // Import necessary components or utilities
 import Availability from "@components/Items/Availability";
 import Layout from "@layouts/Layout.astro";
-import { getItemByID, getRentals, userExistsByID } from "@lib/dbFunctions";
+import { getItemByID, getPublicRentals } from "@lib/dbFunctions";
 
 // Access the `id` parameter from the URL
 
@@ -14,7 +14,7 @@ if (!id) {
 }
 
 const item = await getItemByID(Number(id));
-const rentals = await getRentals();
+const rentals = await getPublicRentals();
 
 if (!item) {
     // Handle case where the item is not found
@@ -33,17 +33,7 @@ const data: any = (() => {
 
 //console.log("data: ", data);
 
-let $user;
-
-if (Astro.cookies.has("id")) {
-    const getCookie = Astro.cookies.get("id");
-    const user_id = Number(getCookie?.value);
-
-    $user = await userExistsByID(`${user_id}`);
-    // console.log($user);
-}
-
-const user = $user;
+const user = Astro.locals.user;
 const isUser = user ? "modalRent" : "modalLogin";
 ---
 

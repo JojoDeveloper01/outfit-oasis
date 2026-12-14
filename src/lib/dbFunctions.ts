@@ -95,26 +95,13 @@ export async function getEmailItemByID(id: number) {
 
 // Login and Regisyer
 
-export async function registerUser(name: string, email: string, password: string) {
+// Includes the password hash: only for authentication, never send it to the client.
+export async function getUserAuthByID(id: number) {
     const result = await turso.execute({
-        sql: "INSERT INTO users (name, email, password, user_type) VALUES (?, ?, ?, 'client') RETURNING id;",
-        args: [name, email, password]
+        sql: "SELECT id, name, email, user_type, phone, profile_pic, password FROM users WHERE id = ? LIMIT 1",
+        args: [id],
     });
-
-    //console.log("result: ", result)
-
-    const userId = result.rows[0]?.id; // Obtém o ID da resposta
-    return { id: userId, email, name };
-}
-
-export async function getUserLogin(email: string, password: string) {
-    const result = await turso.execute({
-        sql: "SELECT id, name, email, user_type, phone, password FROM users WHERE email = ? AND password = ?",
-        args: [email, password]
-    }
-    );
-
-    return result.rows[0];
+    return result.rows[0] ? { ...result.rows[0] } : null;
 }
 
 // Users
@@ -209,38 +196,20 @@ export async function getUserColById(col: string, id: number) {
     return result.rows.length > 0 ? result.rows[0][col] : null;
 }
 
-export async function userExistsByID(id: string): Promise<any | null> {
-    const result = await turso.execute({
-        sql: `SELECT id, name, email, password, user_type, phone, profile_pic FROM users WHERE id = ? LIMIT 1`,
-        args: [id],
-    });
-    return result.rows[0] || null;
-}
-
-export async function getFilteredUsers(search: string, type: string) {
-    let query = `SELECT * FROM users WHERE 1=1`;
-    const params: any[] = [];
-
-    if (search) {
-        query += ` AND (LOWER(name) LIKE ? OR LOWER(email) LIKE ? OR phone LIKE ?)`;
-        params.push(`%${search.toLowerCase()}%`, `%${search.toLowerCase()}%`, `%${search}%`);
-    }
-
-    if (type) {
-        query += ` AND user_type = ?`;
-        params.push(type);
-    }
-
-    const result = await turso.execute({ sql: query, args: params });
-    return result.rows;
-}
-
 //Payments
-export async function itemPayment(user_id: number, reservation_id: number, payment_amount: number, payment_method: string) {
+export async function paymentExists(paymentIntentId: string) {
+    const result = await turso.execute({
+        sql: "SELECT 1 FROM payments WHERE payment_intent_id = ?",
+        args: [paymentIntentId],
+    });
+    return result.rows.length > 0;
+}
+
+export async function itemPayment(user_id: number, reservation_id: number, payment_amount: number, payment_method: string, payment_intent_id: string) {
     // Realiza a consulta na base de dados
     const result = await turso.execute({
-        sql: `INSERT INTO payments (user_id, reservation_id, payment_amount, payment_method) VALUES (?, ?, ?, ?)`,
-        args: [user_id, reservation_id, payment_amount, payment_method],
+        sql: `INSERT INTO payments (user_id, reservation_id, payment_amount, payment_method, payment_intent_id) VALUES (?, ?, ?, ?, ?)`,
+        args: [user_id, reservation_id, payment_amount, payment_method, payment_intent_id],
     });
 
     // Retorna `true` se a reserva existir ou `false` caso contrário
@@ -248,9 +217,9 @@ export async function itemPayment(user_id: number, reservation_id: number, payme
 }
 
 //Reservations
-export async function addUReservation(user_id: number, item_id: number, start_date: string, end_date: string, payment_amount: number, payment_method: string) {
+export async function addUReservation(user_id: number, item_id: number, start_date: string, end_date: string, payment_amount: number, payment_method: string, payment_intent_id: string) {
     const result = await turso.execute({
-        sql: 'INSERT INTO reservations (user_id, article_id, start_date, end_date, reservation_status) VALUES (?, ?, ?, ?, "confirmed") RETURNING id',
+        sql: "INSERT INTO reservations (user_id, article_id, start_date, end_date, reservation_status) VALUES (?, ?, ?, ?, 'confirmed') RETURNING id",
         args: [user_id, item_id, start_date, end_date],
     });
 
@@ -265,7 +234,8 @@ export async function addUReservation(user_id: number, item_id: number, start_da
         user_id,
         reservation_id,
         payment_amount,
-        payment_method
+        payment_method,
+        payment_intent_id
     );
 
     if (!paymentSuccess) {
@@ -309,7 +279,7 @@ export async function thereIsReservation(item_id: number, start_date: string, en
 export async function addRental(user_id: number, item_id: number, start_date: string, end_date: string, payment_amount: number) {
     // Realiza a consulta na base de dados
     const result = await turso.execute({
-        sql: `INSERT INTO rentals (user_id, article_id, start_date, end_date, rental_status, total_cost) VALUES (?, ?, ?, ?, "active", ?)`,
+        sql: `INSERT INTO rentals (user_id, article_id, start_date, end_date, rental_status, total_cost) VALUES (?, ?, ?, ?, 'active', ?)`,
         args: [user_id, item_id, start_date, end_date, payment_amount],
     });
 
@@ -330,6 +300,14 @@ export async function getRentals() {
         'SELECT * FROM rentals ORDER BY end_date DESC'
     );
     return result.rows as unknown as User[];
+}
+
+// What anonymous visitors may see: availability only, no user ids or amounts.
+export async function getPublicRentals() {
+    const result = await turso.execute(
+        'SELECT rental_id, article_id, start_date, end_date, rental_status FROM rentals ORDER BY end_date DESC'
+    );
+    return result.rows;
 }
 
 export async function editRentalStatus(id: number, value: string) {

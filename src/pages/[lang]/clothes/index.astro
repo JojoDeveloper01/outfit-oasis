@@ -2,26 +2,13 @@
 import Layout from "@layouts/Layout.astro";
 import ItemList from "@components/Items/ItemList";
 import { getLangFromUrl, useTranslations } from "@i18n/utils";
-import { getItems, getRentals, userExistsByID } from "@lib/dbFunctions";
+import { getItems, getPublicRentals } from "@lib/dbFunctions";
 
 const lang = getLangFromUrl(Astro.url);
 const t = useTranslations(lang);
 
-let id: number;
-let $user: any;
-
-if (Astro.cookies.has("id")) {
-    const getCookie = Astro.cookies.get("id");
-    id = Number(getCookie?.value);
-
-    $user = await userExistsByID(`${id}`);
-    // console.log($user);
-}
-
-const user = $user;
-
 let items = await getItems();
-const rentals = await getRentals();
+const rentals = await getPublicRentals();
 ---
 
 <Layout
