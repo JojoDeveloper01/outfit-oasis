@@ -3,21 +3,12 @@ import Delete from "@components/Modal/Delete";
 import EditableField from "@components/Users/EditableField";
 import { getLangFromUrl, useTranslations } from "@i18n/utils";
 import Layout from "@layouts/Layout.astro";
-import { userExistsByID } from "@lib/dbFunctions";
 
 const lang = getLangFromUrl(Astro.url);
 
-let $user: any;
-
-if (Astro.cookies.has("id")) {
-    const getCookie = Astro.cookies.get("id");
-    const id = Number(getCookie?.value);
-    $user = await userExistsByID(`${id}`);
-}
-
 const t = useTranslations(lang);
 
-const user = $user;
+const user = Astro.locals.user;
 if (!user) return Astro.redirect(`/${lang}/`);
 
 /**
@@ -58,14 +49,14 @@ const formFields: FormField[] = [
         label: t("home.phone"),
         name: "phone",
         type: "number",
-        value: user.phone,
+        value: user.phone ?? "",
         placeholder: t("home.phonePlaceHolder"),
     },
     {
         label: t("home.password"),
         name: "password",
         type: "password",
-        value: user.password,
+        value: "",
     },
 ];
 ---

@@ -1,6 +1,6 @@
 ---
 import Layout from "@layouts/Layout.astro";
-import { getItems, getRentals } from "@lib/dbFunctions";
+import { getItems, getPublicRentals } from "@lib/dbFunctions";
 
 import Hero from "@components/LandingPage/Hero.astro";
 import WhyRentUs from "@components/LandingPage/WhyRentUs.astro";
@@ -17,7 +17,7 @@ const pass = "";
 const lang = getLangFromUrl(Astro.url);
 const t = useTranslations(lang);
 
-const rentals = await getRentals();
+const rentals = await getPublicRentals();
 const items = await getItems();
 ---
 

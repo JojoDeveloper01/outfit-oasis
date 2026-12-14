@@ -4,7 +4,6 @@ import Dashboard from "@layouts/AsideDashboard.astro";
 import ItemList from "@components/Items/ItemList";
 import Alerts from "@components/Modal/Alerts.astro";
 import { getItems, getRentals, getUsers } from "@lib/dbFunctions";
-import { userExistsByID } from "@lib/dbFunctions";
 import { actions, isInputError } from "astro:actions";
 import type { Item } from "@lib/functions";
 
@@ -14,19 +13,6 @@ const t = useTranslations(lang);
 let items = (await getItems()) as unknown as Item[];
 
 //console.log("items: ", items);
-
-let id: number;
-let $user: any;
-
-if (Astro.cookies.has("id")) {
-    const getCookie = Astro.cookies.get("id");
-    id = Number(getCookie?.value);
-
-    $user = await userExistsByID(`${id}`);
-    // console.log($user);
-}
-
-const user = $user;
 
 // Tratamento de erros
 let alertMessage = "";

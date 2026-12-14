@@ -2,21 +2,12 @@
 import PreviewImage from "@components/Modal/PreviewImage";
 import { getLangFromUrl, useTranslations } from "@i18n/utils";
 import Layout from "@layouts/Layout.astro";
-import { getRentalByID, userExistsByID, getItemByID } from "@lib/dbFunctions";
-
-let $user: any;
-
-if (Astro.cookies.has("id")) {
-    const getCookie = Astro.cookies.get("id");
-    const id = Number(getCookie?.value);
-
-    $user = await userExistsByID(`${id}`);
-}
+import { getRentalByID, getItemByID } from "@lib/dbFunctions";
 
 const lang = getLangFromUrl(Astro.url);
 const t = useTranslations(lang);
 
-const user = $user;
+const user = Astro.locals.user;
 
 if (!user) return Astro.redirect(`/${lang}/`);
 

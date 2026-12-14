@@ -56,11 +56,12 @@ const { image, name, email, lang, logoutText } = Astro.props;
 </div>
 
 <script>
+    import { actions } from "astro:actions";
+
     document.addEventListener("astro:page-load", () => {
-        document.getElementById("logout")?.addEventListener("click", () => {
-            // Apaga a cookie 'id'
-            document.cookie =
-                "id=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;";
+        document.getElementById("logout")?.addEventListener("click", async () => {
+            await actions.logout();
+            sessionStorage.removeItem("User");
             location.reload();
         });
     });

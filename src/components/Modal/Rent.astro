@@ -428,7 +428,7 @@ const { data } = Astro.props;
 
 <script>
     import { getLangFromUrl } from "@i18n/utils";
-    import { stripe, currentItem } from "@lib/functions";
+    import { getStripe, currentItem } from "@lib/functions";
     import { actions } from "astro:actions";
     import {
         type Appearance,
@@ -603,34 +603,42 @@ const { data } = Astro.props;
             }
         }
 
+        function showPaymentMessage(message: string) {
+            const element = document.querySelector("#payment-message");
+            if (element) {
+                element.textContent = message;
+                element.classList.remove("hidden");
+            }
+        }
+
         async function setupStripePayment() {
             try {
-                if (!stripe) {
-                    console.error("Stripe não pôde ser carregado!");
-                    return;
-                }
-
                 // Verifica se o item selecionado existe
                 if (!selectedItem) {
                     console.error("Nenhum item selecionado para pagamento.");
                     return;
                 }
 
-                // Preparar o item para envio ao Stripe
-                const item = [
-                    {
-                        id: Number(selectedItem.id), // ID do item
-                        amount: selectedItem.price, // Convertendo para centavos
-                    },
-                ];
+                const stripe = await getStripe();
+                if (!stripe) {
+                    showPaymentMessage("Online payments are not available yet.");
+                    return;
+                }
 
-                // Criar PaymentIntent via action
+                const [startDate, endDate] = (
+                    document.getElementById("interval-date")?.textContent || ""
+                ).split(" - ");
+                const toISO = (value = "") => value.split("/").reverse().join("-");
+
+                // The server computes the amount from the item price and the dates.
                 const { data, error } = await actions.createPaymentIntent({
-                    items: item as unknown as [{ id: number; amount: number }],
+                    item_id: Number(selectedItem.id),
+                    start_date: toISO(startDate),
+                    end_date: toISO(endDate),
                 });
 
                 if (error) {
-                    console.error("Erro ao criar PaymentIntent:", error);
+                    showPaymentMessage(error.message);
                     return;
                 }
 
@@ -708,29 +716,15 @@ const { data } = Astro.props;
                 const form = document.querySelector(
                     "#payment-form",
                 ) as HTMLFormElement;
-                form.addEventListener("submit", async (event) => {
+                form.onsubmit = async (event) => {
                     event.preventDefault();
-
-                    const itemPriceText =
-                        document.getElementById("itemPrice")?.textContent;
-                    const itemPrice = itemPriceText
-                        ? parseFloat(itemPriceText)
-                        : 0;
-
-                    const payment_amount = itemPrice;
-                    const intervalDate =
-                        document.getElementById("interval-date")?.textContent ||
-                        "";
-
-                    // Dividir a string em `startDate` e `endDate`
-                    const [startDate, endDate] = intervalDate.split(" - ");
 
                     // Confirmar o pagamento
                     if (stripe) {
                         const { error } = await stripe.confirmPayment({
                             elements,
                             confirmParams: {
-                                return_url: `https://outfit-oasis.up.railway.app/${lang}/complete?item_id=${encodeURIComponent(currentItem.itemId)}&start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}&payment_amount=${encodeURIComponent(payment_amount)}`,
+                                return_url: `${window.location.origin}/${lang}/complete?item_id=${encodeURIComponent(currentItem.itemId)}`,
                             },
                         });
 
@@ -767,7 +761,7 @@ const { data } = Astro.props;
                             console.error("Erro no pagamento:", error.message);
                         }
                     }
-                });
+                };
             } catch (error) {
                 console.error("Erro ao configurar Stripe:", error);
             }

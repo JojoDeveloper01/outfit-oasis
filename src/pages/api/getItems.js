@@ -4,8 +4,6 @@ export async function GET() {
     try {
         const items = await getItems();
 
-        console.log("items: ", items)
-
         if (items.length > 0) {
             // Login bem-sucedido, retorna os dados do usuário
             return new Response(JSON.stringify({ success: true, items }), {
