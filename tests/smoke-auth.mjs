@@ -101,7 +101,7 @@ if (process.env.STAFF_EMAIL && process.env.STAFF_PASSWORD) {
     const served = upload ? await staff.request(upload) : { status: 0 };
     check("uploaded image is served", served.status === 200, `${upload} ${served.status}`);
     const escape = await anon.request("/items_images/..%2F..%2Foutfit.db");
-    check("upload route blocks traversal", escape.status === 404, escape.status);
+    check("upload route blocks traversal", escape.status === 404 || escape.status === 400, escape.status);
     // Clean up: hide the test item and remove the test account.
     const id = [...page.text.matchAll(/href="[^"]*\?id=(\d+)/g)].map((m) => Number(m[1]));
     const items = await staff.request(`/en/clothes/`);

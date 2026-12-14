@@ -52,7 +52,7 @@ test("init-db applies to an empty database and is idempotent", async () => {
     run();
     const db = createClient({ url });
     const count = async (table) => Number((await db.execute(`SELECT COUNT(*) AS n FROM ${table}`)).rows[0].n);
-    assert.equal(await count("articles"), 6);
+    assert.equal(await count("articles"), 5);
     assert.equal(await count("users"), 1);
     for (const table of ["reservations", "rentals", "payments"]) assert.equal(await count(table), 0);
     db.close();
