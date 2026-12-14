@@ -99,6 +99,18 @@ const data: any[] = items.map((item: any) => {
 	}
 </script>
 
+<script>
+	import { actions } from "astro:actions";
+
+	// Delegated: the user menu is a server island that arrives after page load.
+	document.addEventListener("click", async (event) => {
+		if (!(event.target as HTMLElement).closest("#logout")) return;
+		await actions.logout();
+		sessionStorage.removeItem("User");
+		location.reload();
+	});
+</script>
+
 <style is:global>
 	:root {
 		--background: #171717;

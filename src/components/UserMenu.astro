@@ -54,15 +54,3 @@ const { image, name, email, lang, logoutText } = Astro.props;
         </ul>
     </div>
 </div>
-
-<script>
-    import { actions } from "astro:actions";
-
-    document.addEventListener("astro:page-load", () => {
-        document.getElementById("logout")?.addEventListener("click", async () => {
-            await actions.logout();
-            sessionStorage.removeItem("User");
-            location.reload();
-        });
-    });
-</script>

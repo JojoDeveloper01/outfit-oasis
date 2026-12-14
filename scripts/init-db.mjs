@@ -17,7 +17,6 @@ const demo = [
     ["Demo Cream Three-Piece Suit", "Suit", "L", "white", 35, "fato-de-ajuste-slim-de-tr-s-pe-as-em-tecido-com-micropadr-o"],
     ["Demo Charcoal Three-Piece Suit", "Suit", "L", "black", 32, "fato-de-tr-s-pe-as-ajuste-slim-em-l"],
     ["Demo Brown Coat", "Coat", "M", "brown", 22, "ofanto"],
-    ["Demo White Dress", "Dress", "S", "white", 25, "vestido-branco-ariana-grande"],
 ];
 
 const articles = await db.execute("SELECT COUNT(*) AS total FROM articles");
