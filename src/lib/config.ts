@@ -1,9 +1,10 @@
+import { getSecret } from "astro:env/server";
 const config = {
-    CLIENT_ID: import.meta.env.CLIENT_ID,
-    CLIENT_SECRET: import.meta.env.CLIENT_SECRET,
-    REDIRECT_URI: import.meta.env.REDIRECT_URI,
-    REFRESH_TOKEN: import.meta.env.REFRESH_TOKEN,
-    EMAIL: import.meta.env.EMAIL,
+    CLIENT_ID: getSecret("CLIENT_ID"),
+    CLIENT_SECRET: getSecret("CLIENT_SECRET"),
+    REDIRECT_URI: getSecret("REDIRECT_URI"),
+    REFRESH_TOKEN: getSecret("REFRESH_TOKEN"),
+    EMAIL: getSecret("EMAIL"),
 };
 
 export default config;
