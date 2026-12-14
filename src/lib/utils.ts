@@ -1,7 +1,8 @@
 import { sanitizeName } from "./functions";
-import { writeFile, mkdir } from "fs/promises";
-import path from "path";
-import { promises as fs } from "fs";
+import { mkdir, unlink } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import path from "node:path";
+import { uploadDir, type UploadFolder } from "./uploads";
 import sharp from "sharp";
 
 import { google } from "googleapis";
@@ -9,68 +10,29 @@ import nodemailer from "nodemailer";
 import config from "./config";
 
 export async function saveFileToPublic(file: File, name: string, type: string): Promise<string> {
-  try {
-    const pathType = (type === "profile") ? "/profile_users" : "/items_images";
+  const folder: UploadFolder = type === "profile" ? "profile_users" : "items_images";
+  const dir = uploadDir(folder);
+  await mkdir(dir, { recursive: true });
 
-    // Garante que a pasta public/profile_users existe
-    const uploadDir = path.join(process.cwd(), `public/${pathType}`);
-    await mkdir(uploadDir, { recursive: true });
+  // Random suffix: uploads never collide with each other or with bundled images.
+  const fileName = `${type}_${sanitizeName(name) || "image"}-${randomBytes(4).toString("hex")}.avif`;
 
-    // Define o nome do ficheiro: "profile_nome-do-user.avif" ou "item_nome-do-item.avif"
-    const sanitizedFileName = sanitizeName(name);
-    const fileName = `${type}_${sanitizedFileName}.avif`; // Sempre salva como .avif
-    const filePath = path.join(uploadDir, fileName);
+  // Always re-encode, so only real images are ever stored.
+  await sharp(Buffer.from(await file.arrayBuffer()))
+    .avif({ quality: 80 })
+    .toFile(path.join(dir, fileName));
 
-    // Verifica o formato original da imagem
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const metadata = await sharp(buffer).metadata();
-
-    // Se a imagem já for WebP ou AVIF, salva sem conversão
-    if (metadata.format === "avif") {
-      await writeFile(filePath, buffer);
-    } else {
-      // Caso contrário, converte para AVIF
-      await sharp(buffer)
-        .avif({ quality: 80 }) // Define a qualidade da conversão (ajustável)
-        .toFile(filePath);
-    }
-
-    // Retorna o caminho relativo
-    return `${pathType}/${fileName}`;
-  } catch (error: any) {
-    console.error("Erro ao salvar o ficheiro:", error);
-    throw new Error(`Falha ao salvar o ficheiro: ${error.message}`);
-  }
+  return `/${folder}/${fileName}`;
 }
-//delete the images when the item or user is deleted
+
+// Delete uploaded images only. Bundled images and the default avatar are never removed.
 export async function deleteImage(imagePath: string): Promise<void> {
+  const match = /^\/(items_images|profile_users)\/([a-z0-9_-]+\.avif)$/.exec(imagePath);
+  if (!match) return;
   try {
-
-    if (imagePath === "/profile_users/default.webp") {
-      return;
-    }
-
-    // Construct the absolute path to the file
-    const filePath = path.join(process.cwd(), "public", imagePath.replace(/^\/+/, ""));
-
-    // Log the resolved path for debugging
-    //console.log(`Resolved file path: ${filePath}`);
-
-    // Check if the file exists
-    await fs.access(filePath);
-
-    // Delete the file
-    await fs.unlink(filePath);
-
-    //console.log(`Image successfully deleted: ${filePath}`);
+    await unlink(path.join(uploadDir(match[1] as UploadFolder), match[2]));
   } catch (error: any) {
-    if (error.code === "ENOENT") {
-      console.warn(`Image not found: ${imagePath}`);
-      return; // Do not throw an error if the file does not exist
-    }
-
-    console.error("Error deleting the image:", error);
-    throw new Error(`Failed to delete the image: ${error.message}`);
+    if (error.code !== "ENOENT") console.error("Error deleting the image:", error);
   }
 }
 
@@ -112,23 +74,24 @@ const getTransporter = async () => {
   return transporter;
 };
 
+// Email is optional: without Google credentials the site keeps working and only logs a warning.
 export const sendEmail = async (to: any, message: any) => {
+  if (!config.CLIENT_ID || !config.CLIENT_SECRET || !config.REFRESH_TOKEN || !config.EMAIL) {
+    console.warn("Email not sent: Google mail credentials are not configured.");
+    return null;
+  }
   try {
-    const transporter = await getTransporter();
-
-    const mailOptions = {
-      from: `"Oafit Oasis" <${config.EMAIL}>`,
+    const transport = await getTransporter();
+    return await transport.sendMail({
+      from: `"Outfit Oasis" <${config.EMAIL}>`,
       to: to,
       subject: message.subject,
       html: message.html,
-    };
-
-    const result = await transporter.sendMail(mailOptions);
-    //console.log("Email enviado com sucesso:", result.messageId);
-    return result;
+    });
   } catch (error) {
-    console.error("Erro ao enviar email:", error);
-    throw new Error("Erro ao enviar email");
+    transporter = null;
+    console.error("Erro ao enviar email:", error instanceof Error ? error.message : error);
+    return null;
   }
 };
 

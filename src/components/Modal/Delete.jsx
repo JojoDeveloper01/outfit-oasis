@@ -2,7 +2,7 @@ import { useState, useEffect } from "preact/hooks";
 import { actions } from "astro:actions";
 import { useTranslations } from "@i18n/utils";
 
-const Delete = ({ name, id, imagePath, type, onDelete, lang }) => {
+const Delete = ({ name, id, type, onDelete, lang }) => {
     const [isClient, setIsClient] = useState(false);
     const [error, setError] = useState(null);
     const [isDeleting, setIsDeleting] = useState(false);
@@ -20,7 +20,7 @@ const Delete = ({ name, id, imagePath, type, onDelete, lang }) => {
         try {
             // Chamada para o backend usando actions
 
-            const { error } = await actions.delete({ id, type, imagePath });
+            const { error } = await actions.delete({ id, type });
 
             if (error) {
                 console.error("Delete failed:", error.message);

@@ -1,30 +1,58 @@
 import { defineAction, ActionError } from "astro:actions";
 import { z } from "astro:schema";
+import { getSecret } from "astro:env/server";
+import type { ActionAPIContext } from "astro:actions";
 import { saveFileToPublic, deleteImage, sendEmail } from "@lib/utils";
 import {
-    getUserLogin,
     addUser, editUser, deleteUser, getUserByEmail,
     getUserColById, addItem, getItemByName, editItem,
     getItemByID, deleteItem, thereIsReservation, addUReservation, editRentalStatus, getRentalDateWithItemID,
+    paymentExists,
 } from "@lib/dbFunctions";
+import { getSessionUser, startSession, endSession } from "@lib/auth";
+import { createRateLimiter, hashPassword, rentalQuote, verifyPassword } from "@lib/security";
 
 import Stripe from "stripe";
 
-// Inicialize o Stripe com sua chave secreta
-const stripe = new Stripe("sk_test_51Qe20MQiiUMPEnxKmA9gEAXEMyfMP1pfF4pCNrLsihG686cZWSln7MWzI0sVRH7J3LlmvdrlHsKJayxp0Hq2K9eO001rcErWGV");
-
-const calculateOrderAmount = (items: { id: number; amount: number }[]) => {
-    if (!items || !Array.isArray(items) || items.length === 0) {
-        throw new Error("No items provided or invalid format.");
+// Payments stay disabled until STRIPE_SECRET_KEY is set on the server.
+function getStripeClient() {
+    const key = getSecret("STRIPE_SECRET_KEY");
+    if (!key) {
+        throw new ActionError({ code: "FORBIDDEN", message: "Online payments are not available yet." });
     }
+    return new Stripe(key);
+}
 
-    return items.reduce((total, item) => {
-        if (!item.amount || item.amount <= 0) {
-            throw new Error(`Invalid amount for item ID: ${item.id}`);
-        }
-        return total + item.amount;
-    }, 0) * 100; // Multiplicar por 100 para Stripe
-};
+const loginLimit = createRateLimiter(10, 15 * 60 * 1000);
+const signupLimit = createRateLimiter(10, 60 * 60 * 1000);
+
+function clientKey(context: ActionAPIContext) {
+    return context.request.headers.get("cf-connecting-ip") || "local";
+}
+
+function tooMany() {
+    return new ActionError({ code: "TOO_MANY_REQUESTS", message: "Too many attempts. Please try again later." });
+}
+
+async function requireUser(context: ActionAPIContext) {
+    const user = await getSessionUser(context.cookies);
+    if (!user) throw new ActionError({ code: "UNAUTHORIZED", message: "Please log in." });
+    return user;
+}
+
+async function requireStaff(context: ActionAPIContext) {
+    const user = await requireUser(context);
+    if (user.user_type !== "staff") throw new ActionError({ code: "FORBIDDEN", message: "Staff only." });
+    return user;
+}
+
+async function requireSelfOrStaff(context: ActionAPIContext, id: number) {
+    const user = await requireUser(context);
+    if (user.id !== id && user.user_type !== "staff") {
+        throw new ActionError({ code: "FORBIDDEN", message: "Not allowed." });
+    }
+    return user;
+}
 
 //User Schemas
 const baseUserSchema = z.object({
@@ -46,6 +74,7 @@ const baseUserSchema = z.object({
         .optional(),
     profile_pic: z
         .any()
+        .refine((file) => !file || !file.size || file.size <= 2 * 1024 * 1024, "File must be less than 2MB")
         .optional()
 });
 
@@ -101,30 +130,24 @@ export const server = {
             email: z.string().trim().toLowerCase().email("Invalid email format"),
             password: z.string().min(8, "Password must be at least 8 characters"),
         }),
-        handler: async ({ email, password }) => {
-            try {
-                // 1) Buscar usuário
-                const user = await getUserLogin(email, password);
+        handler: async ({ email, password }, context) => {
+            if (!loginLimit(`${clientKey(context)}:${email}`)) throw tooMany();
 
-                //console.log("user: ", user)
-                if (!user) {
-                    return { valid: false, message: "Email not found" };
-                }
-
-                // 2) Comparar diretamente com o campo password do BD
-                if (user.password !== password) {
-                    return { valid: false, message: "Wrong password" };
-                }
-
-                // 3) Se der certo, retornar user
-                return { valid: true, user };
-            } catch (error) {
-                if (error instanceof Error) {
-                    throw error; // Lança erro caso seja outro tipo de erro
-                } else {
-                    throw new Error("Unknown error occurred");
-                }
+            const found = await getUserByEmail(email);
+            if (!found || !verifyPassword(password, found.password)) {
+                return { valid: false, message: "Wrong email or password" };
             }
+
+            await startSession(context.cookies, Number(found.id));
+            const { password: _password, ...user } = { ...found };
+            return { valid: true, user };
+        },
+    }),
+
+    logout: defineAction({
+        handler: async (_input, context) => {
+            endSession(context.cookies);
+            return { valid: true };
         },
     }),
 
@@ -132,7 +155,10 @@ export const server = {
     addUser: defineAction({
         accept: "form",
         input: addUserSchema,
-        handler: async (input) => {
+        handler: async (input, context) => {
+            const session = await getSessionUser(context.cookies);
+            const isStaff = session?.user_type === "staff";
+            if (!isStaff && !signupLimit(clientKey(context))) throw tooMany();
 
             //console.log("input: ", input)
 
@@ -163,15 +189,17 @@ export const server = {
                 const user = await addUser({
                     name: input.name,
                     email: input.email,
-                    password: input.password,
-                    user_type: input.user_type,
+                    password: hashPassword(input.password),
+                    // Only staff can create staff accounts.
+                    user_type: isStaff ? input.user_type : "client",
                     phone: input.phone ? Number(input.phone) : null,
                     profile_pic: profilePicPath,
                 });
 
-                //console.log("user: ", user)
+                // A staff member creating an account keeps their own session.
+                if (!session) await startSession(context.cookies, Number(user.id));
 
-                return { valid: true, user }
+                return { valid: true, user: { ...user } }
             } catch (error) {
                 if (error instanceof Error) {
                     throw error; // Lança erro caso seja outro tipo de erro
@@ -234,7 +262,8 @@ export const server = {
                 .refine((file) => file.size <= 2 * 1024 * 1024, "The file size must be less than 2MB."),
 
         }),
-        handler: async ({ id, profile_pic }) => {
+        handler: async ({ id, profile_pic }, context) => {
+            await requireSelfOrStaff(context, id);
             try {
                 //console.log("profile_pic: ", profile_pic)
 
@@ -266,39 +295,37 @@ export const server = {
     }),
 
     editUser: defineAction({
-        input: editUserSchema,
-        handler: async (input) => {
-
-            console.log("input: ", input)
-
-            try {
-                const updates: Record<string, any> = {};
-                if (input.name) updates.name = input.name;
-                if (input.user_type) updates.user_type = input.user_type;
-                if (input.phone) updates.phone = Number(input.phone);
-                if (input.password) updates.password = input.password;
-
-                // Verifica email duplicado
-                if (input.email) {
-                    const existingUser = await getUserByEmail(input.email);
-                    if (existingUser && existingUser.id !== Number(input.id)) {
-                        throw new ActionError({
-                            code: "CONFLICT",
-                            message: "A user with this email already exists.",
-                        });
-                    }
-                    updates.email = input.email;
-                }
-
-                console.log("updates: ", updates)
-
-                await editUser(Number(input.id), updates);
-            } catch (error: any) {
-                throw new ActionError({
-                    code: "INTERNAL_SERVER_ERROR",
-                    message: error,
-                });
+        input: editUserSchema.omit({ profile_pic: true }),
+        handler: async (input, context) => {
+            const id = Number(input.id);
+            const session = await requireSelfOrStaff(context, id);
+            if (input.user_type && session.user_type !== "staff") {
+                throw new ActionError({ code: "FORBIDDEN", message: "Staff only." });
             }
+
+            const updates: Record<string, any> = {};
+            if (input.name) updates.name = input.name;
+            if (input.user_type) updates.user_type = input.user_type;
+            if (input.phone) updates.phone = Number(input.phone);
+            if (input.password) updates.password = hashPassword(input.password);
+
+            // Verifica email duplicado
+            if (input.email) {
+                const existingUser = await getUserByEmail(input.email);
+                if (existingUser && existingUser.id !== id) {
+                    throw new ActionError({
+                        code: "CONFLICT",
+                        message: "A user with this email already exists.",
+                    });
+                }
+                updates.email = input.email;
+            }
+
+            if (!(await editUser(id, updates))) {
+                throw new ActionError({ code: "INTERNAL_SERVER_ERROR", message: "Failed to edit user." });
+            }
+            // Changing the password ends old sessions: renew the current one.
+            if (updates.password && session.id === id) await startSession(context.cookies, id);
         },
     }),
 
@@ -306,7 +333,8 @@ export const server = {
     addItem: defineAction({
         accept: "form",
         input: addItemSchema,
-        handler: async (input) => {
+        handler: async (input, context) => {
+            await requireStaff(context);
 
             let errorMessage = "Failed to add item. Please try again."
             let codeError: any = "INTERNAL_SERVER_ERROR"
@@ -317,6 +345,7 @@ export const server = {
                 if (existingItem) {
                     errorMessage = "A item with this name already exists"
                     codeError = "CONFLICT"
+                    throw new Error(errorMessage);
                 }
 
                 const getImagePath = async () => {
@@ -361,7 +390,8 @@ export const server = {
             value: z.string().optional(),
             id: z.string().min(1, "Item ID is required."),
         }),
-        handler: async ({ field, value, id }) => {
+        handler: async ({ field, value, id }, context) => {
+            await requireStaff(context);
             try {
                 // Valida o valor com base no campo específico
                 const validationSchemas: Record<string, z.ZodSchema> = {
@@ -399,8 +429,9 @@ export const server = {
     }),
 
     editItem: defineAction({
-        input: editItemSchema,
-        handler: async (input) => {
+        input: editItemSchema.omit({ image: true }),
+        handler: async (input, context) => {
+            await requireStaff(context);
             try {
                 const updates: Record<string, any> = {};
                 if (input.name) updates.name = input.name;
@@ -465,22 +496,21 @@ export const server = {
         input: z.object({
             id: z.number().min(1, "ID is required."),
             type: z.enum(["user", "item"]),
-            imagePath: z.string().nonempty("Image path is required."),
         }),
-        handler: async (input) => {
-            try {
+        handler: async (input, context) => {
+            if (input.type === "user") await requireSelfOrStaff(context, input.id);
+            else await requireStaff(context);
 
-                // Delete the record based on type
+            try {
+                // The image path comes from the database, never from the client.
                 if (input.type === "user") {
+                    const image = await getUserColById("profile_pic", input.id);
                     await deleteUser(input.id);
+                    if (image) await deleteImage(String(image));
                 } else {
+                    // Items are only hidden, so their images stay for the rental history.
                     await deleteItem(input.id);
                 }
-
-                // Delete the image
-                await deleteImage(input.imagePath);
-
-                //console.log(`Deleted ${input.type} with ID ${input.id}`);
             } catch (error: any) {
                 console.error(`Error deleting ${input.type}:`, error);
                 throw new ActionError({
@@ -494,60 +524,32 @@ export const server = {
     //Stripe
     createPaymentIntent: defineAction({
         input: z.object({
-            items: z
-                .array(
-                    z.object({
-                        id: z.number(),
-                        amount: z.number().positive("Amount must be greater than 0"),
-                    })
-                )
-                .nonempty("At least one item is required."),
+            item_id: z.number().min(1),
+            start_date: z.string(),
+            end_date: z.string(),
         }),
-        handler: async ({ items }) => {
-            //console.log("Items Received:", items); // Log para depuração
+        handler: async ({ item_id, start_date, end_date }, context) => {
+            const user = await requireUser(context);
+            const stripe = getStripeClient();
+            const item = await getItemByID(item_id);
+            if (!item) throw new ActionError({ code: "NOT_FOUND", message: "Item not found." });
+            if (await thereIsReservation(item_id, start_date, end_date)) {
+                throw new ActionError({ code: "CONFLICT", message: "This item is already booked for those days." });
+            }
 
             try {
-                const totalAmount = calculateOrderAmount(items);
-                //console.log("Total Amount (in cents):", totalAmount);
-
+                const { cents } = rentalQuote(Number(item.rental_price), start_date, end_date);
                 const paymentIntent = await stripe.paymentIntents.create({
-                    amount: totalAmount,
+                    amount: cents,
                     currency: "eur",
                     automatic_payment_methods: { enabled: true },
+                    metadata: { user_id: String(user.id), item_id: String(item_id), start_date, end_date },
                 });
 
-                return { clientSecret: paymentIntent.client_secret, paymentIntent };
+                return { clientSecret: paymentIntent.client_secret };
             } catch (error: any) {
-                console.error("Error Creating PaymentIntent:", error);
-                throw new ActionError({
-                    code: "INTERNAL_SERVER_ERROR",
-                    message: error.message || "Failed to create PaymentIntent. Please try again.",
-                });
-            }
-        },
-    }),
-
-    getPaymentMethod: defineAction({
-        input: z.object({
-            id: z.string().min(1, "id is required."),
-        }),
-        handler: async ({ id }) => {
-            try {
-                const paymentMethod = await stripe.paymentMethods.retrieve(id);
-
-                if (!paymentMethod.card) {
-                    throw new ActionError({
-                        code: "NOT_FOUND",
-                        message: "Card details not found.",
-                    });
-                }
-                return paymentMethod.card.brand;
-            } catch (error) {
-                console.error('Erro ao obter detalhes do método de pagamento:', error);
-                throw new ActionError({
-                    code: "INTERNAL_SERVER_ERROR",
-                    message: (error instanceof Error ? error.message : "Unknown error") || "Error to get details payment method. Please try again.",
-                });
+                console.error("Error Creating PaymentIntent:", error.message);
+                throw new ActionError({ code: "INTERNAL_SERVER_ERROR", message: "Failed to start the payment." });
             }
         },
     }),
@@ -583,56 +585,30 @@ export const server = {
 
     itemPaymentConfirmation: defineAction({
         input: z.object({
-            user_id: z.number().min(1, "user id is required."),
-            item_id: z.number().min(1, "item id is required."),
-            start_date: z.string().refine(
-                (date) => !isNaN(Date.parse(date)), // Verifica se a string pode ser convertida para uma data válida
-                { message: "start_date must be a valid date in YYYY-MM-DD format." }
-            ),
-            end_date: z.string().refine(
-                (date) => !isNaN(Date.parse(date)), // Verifica se a string pode ser convertida para uma data válida
-                { message: "end_date must be a valid date in YYYY-MM-DD format." }
-            ),
-            payment_amount: z.number()
-                .min(0.01, "payment_amount must be at least 0.01.") // Verifica se o pagamento é positivo
-                .refine(
-                    (amount) => Number.isFinite(amount),
-                    { message: "payment_amount must be a valid number." }
-                ),
-            payment_method: z.string().min(1, "payment method is required."),
+            payment_intent_id: z.string().regex(/^pi_[A-Za-z0-9]+$/),
         }),
-        handler: async ({ user_id, item_id, start_date, end_date, payment_amount, payment_method }) => {
+        handler: async ({ payment_intent_id }, context) => {
+            const user = await requireUser(context);
+            const stripe = getStripeClient();
             try {
-
-                const reservation = await addUReservation(user_id, item_id, start_date, end_date, payment_amount, payment_method);
-
-                if (!reservation) {
-                    throw new ActionError({
-                        code: "NOT_FOUND",
-                        message: "Payment not found.",
-                    });
+                const intent = await stripe.paymentIntents.retrieve(payment_intent_id);
+                if (intent.status !== "succeeded" || intent.metadata.user_id !== String(user.id)) {
+                    throw new ActionError({ code: "FORBIDDEN", message: "Payment not confirmed." });
                 }
+                if (await paymentExists(intent.id)) return { success: true };
 
-                //ober email do utilizador
-                const email = await getUserColById("email", user_id);
-                if (!email) {
-                    throw new ActionError({
-                        code: "NOT_FOUND",
-                        message: "User email not found.",
-                    });
-                }
+                const item_id = Number(intent.metadata.item_id);
+                const { start_date, end_date } = intent.metadata;
+                const payment_amount = intent.amount / 100;
 
-                // Obtém o item e o email
                 const item = await getItemByID(item_id);
-                if (!item) {
-                    throw new ActionError({
-                        code: "NOT_FOUND",
-                        message: "Item not found.",
-                    });
+                if (!item) throw new ActionError({ code: "NOT_FOUND", message: "Item not found." });
+                if (await thereIsReservation(item_id, start_date, end_date)) {
+                    throw new ActionError({ code: "CONFLICT", message: "This item is already booked. Contact us for a refund." });
                 }
 
-                //console.log("email: ", email)
-                //console.log("item: ", item)
+                await addUReservation(user.id, item_id, start_date, end_date, payment_amount, "card", intent.id);
+                const email = user.email;
 
                 //messagem para enviar ao user
                 const message = {
@@ -673,15 +649,8 @@ export const server = {
 
                 //console.log("message: ", message)
 
-                // Envia o email
-                const send = await sendEmail(email, message);
-
-                if (!send) {
-                    throw new ActionError({
-                        code: "CONFLICT",
-                        message: "Failed to send email.",
-                    });
-                }
+                // Envia o email (opcional: a reserva já está registada)
+                await sendEmail(email, message);
 
                 return { success: true };
             } catch (error) {
@@ -716,7 +685,8 @@ export const server = {
             value: z.enum(["active", "completed", "late"]),
             id: z.number().min(1, "Rental ID is required."),
         }),
-        handler: async ({ value, id }) => {
+        handler: async ({ value, id }, context) => {
+            await requireStaff(context);
             try {
                 return { valid: true };
             } catch (error) {
@@ -736,7 +706,8 @@ export const server = {
             id: z.number().min(1, "Rental ID is required."),
             value: z.enum(['active', 'completed', 'late']),
         }),
-        handler: async ({ id, value }) => {
+        handler: async ({ id, value }, context) => {
+            await requireStaff(context);
             try {
                 await editRentalStatus(id, value);
             } catch (error) {
