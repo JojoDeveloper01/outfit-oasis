@@ -1,0 +1,117 @@
+# Template: build a Docker image for the Bunker (linux/arm64) on a GitHub runner and publish it as an immutable
+# artifact in private Cloudflare R2. The Bunker only downloads it (scripts/image_pull.py), it never builds.
+# Copy to .github/workflows/image-artifact.yml in the project repo, then edit ONLY the three marked places.
+# Runbook: runbooks/BUILD_OFFLOAD_PLAN.md ("Template for new projects").
+#
+# Needed once per repository (values are never printed):
+#   secrets   R2_WRITE_ACCESS_KEY_ID, R2_WRITE_SECRET_ACCESS_KEY   (bucket-scoped Object Read & Write token)
+#   variables R2_ACCOUNT_ID, R2_BUCKET                              (not secret)
+# Trigger is push on the deploy branches only: never pull_request, so PR jobs never see the write credential.
+name: image-artifact
+
+on:
+  push:
+    branches:
+      - dev
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-artifact-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: outfit-oasis-dev                         # EDIT 2: project name; R2 key is images/<IMAGE_NAME>/<full sha>/
+  DOCKERFILE: Dockerfile.ci                       # EDIT 3: Dockerfile that builds the arm64 runtime (see Dockerfile.node-cross.example)
+  PLATFORM: linux/arm64
+  ZSTD_LEVEL: "10"
+
+jobs:
+  build-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip when this commit is already published
+        id: exists
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_WRITE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_WRITE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          key="images/${IMAGE_NAME}/${GITHUB_SHA}/manifest.json"
+          if aws --no-cli-pager --endpoint-url "$R2_ENDPOINT" s3api head-object --bucket "$R2_BUCKET" --key "$key" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"; echo "Already published: $key"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.found != 'true'
+
+      - name: Build image (${{ env.PLATFORM }}) to a tar
+        if: steps.exists.outputs.found != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ env.DOCKERFILE }}
+          platforms: ${{ env.PLATFORM }}
+          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+          provenance: false
+          cache-from: type=gha,scope=${{ env.IMAGE_NAME }}
+          cache-to: type=gha,mode=max,scope=${{ env.IMAGE_NAME }}
+
+      - name: Compress, write manifest, upload immutable objects
+        if: steps.exists.outputs.found != 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_WRITE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_WRITE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          command -v zstd >/dev/null || sudo apt-get install -y --no-install-recommends zstd
+          cd "$RUNNER_TEMP"
+          tar_zst="image.tar.zst"
+          zstd -T0 "-${ZSTD_LEVEL}" -q -f image.tar -o "$tar_zst"
+          sum="$(sha256sum "$tar_zst" | cut -d' ' -f1)"
+          echo "$sum  $tar_zst" > "${tar_zst}.sha256"
+          image_id="$(tar -xOf image.tar manifest.json 2>/dev/null | jq -r '.[0].Config // empty' || true)"
+          jq -n \
+            --arg project "$IMAGE_NAME" --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" \
+            --arg repository "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg tag "${IMAGE_NAME}:${GITHUB_SHA}" --arg platform "$PLATFORM" --arg image_id "$image_id" \
+            --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sum "$sum" --argjson size "$(stat -c %s "$tar_zst")" \
+            --argjson tar_size "$(stat -c %s image.tar)" \
+            '{schema:1, project:$project, sha:$sha, ref:$ref, repository:$repository, run_id:$run, run_attempt:$attempt,
+              image_tag:$tag, platform:$platform, image_config:$image_id, created_at:$created,
+              file:{name:"image.tar.zst", size:$size, sha256:$sum, uncompressed_size:$tar_size}}' > manifest.json
+          prefix="images/${IMAGE_NAME}/${GITHUB_SHA}"
+          r2() { aws --no-cli-pager --endpoint-url "$R2_ENDPOINT" s3api "$@"; }
+          put_immutable() {  # never overwrite: identical retry is fine, different bytes fail closed
+            local file="$1" key="${prefix}/$1" existing
+            if r2 head-object --bucket "$R2_BUCKET" --key "$key" >/dev/null 2>&1; then
+              existing="$(mktemp)"; r2 get-object --bucket "$R2_BUCKET" --key "$key" "$existing" >/dev/null
+              cmp --silent "$file" "$existing" || { echo "refusing to overwrite a different object: $key" >&2; exit 1; }
+              echo "identical object already present: $key"; return
+            fi
+            r2 put-object --bucket "$R2_BUCKET" --key "$key" --body "$file" --if-none-match '*' >/dev/null
+            echo "uploaded: $key ($(stat -c %s "$file") bytes)"
+          }
+          # The manifest goes last: its presence means the release is complete.
+          put_immutable "$tar_zst"
+          put_immutable "${tar_zst}.sha256"
+          put_immutable manifest.json
+          {
+            echo "### image-artifact"
+            echo "- key: \`${prefix}/\`"
+            echo "- compressed: $(stat -c %s "$tar_zst") bytes, sha256 \`${sum}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
